@@ -11,5 +11,15 @@ binding       = "DB"
 database_name = "ecommoda-dev-logs"
 database_id   = "90db62d3-bd7e-4d92-912b-10fc78eeb565"
 
+# ─── KV ──────────────────────────────────────────────
+# 🔴 v1.6.0 — نفس الـ namespace اللي cod-pre-register-payment-worker و
+# cod-payment-center-worker بيكتبوا/بيقروا فيها. غيابه = checkPendingPreReg
+# بترجّع null دايمًا (الأداة بتكمّل بالمسار العادي بلا تصحيح — صفر رسالة خطأ،
+# بس التصحيح الجديد مايشتغلش). لازم يتضاف يدويًا من داشبورد كلاودفلير قبل
+# أول استخدام حي للتصحيح (راجع CLAUDE.md § PRE_REG_KV).
+[[kv_namespaces]]
+binding = "PRE_REG_KV"
+id      = "aaeff3d84e2c4e87bc7cce6bfd83ce6b"
+
 [vars]
 SHOP_DOMAIN = "6c7e1a-53.myshopify.com"

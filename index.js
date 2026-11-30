@@ -5,6 +5,8 @@
 //
 // skills: worker-builder v3.10.0 · constants v3.1.0 · html-builder v7.2.0 ·
 //         order-lifecycle v1.8.0 · shopify-graphql-helper v2.3.0 — 22-10-2026
+//         (v1.6.0 نفسها محتاجة تحديث على shopify-graphql-helper و
+//         constants — راجع §PREREG تحت ونفس الملف في ecommoda-constants)
 //
 // 🔴 **بتعمل إيه بالظبط.** الموظف بيدخل رقم أوردر أو يسكن الـ Order ID —
 //    الأوردر ده S1 = Shipped (أو In-Return — قاعدة ١٢) والمنتجات فيه
@@ -82,7 +84,7 @@
 //    بترمي على JSON غلط). صفر قيمة `type` جديدة · صفر تغيير في الكتابة.
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'partial_delivery';
-const WORKER_VERSION = '1.5.0';
+const WORKER_VERSION = '1.6.0';
 
 // ══════════════════════════════════════════════════════════════
 // §CORS — Option B (قايمة صارمة)
@@ -674,6 +676,149 @@ async function registerPendingReturns(db, { orderId, orderName, items, employee,
 }
 
 // ══════════════════════════════════════════════════════════════
+// §PREREG — تصحيح تسجيل مسبق لحظة الحذف (v1.6.0 · طلب أحمد 30-11-2026 · #67763)
+// ══════════════════════════════════════════════════════════════
+// 🔴 **العطل اللي البند ده بيقفله (#67763):** أوردر اتسجّل عليه تحصيل مسبق
+//    بسعر قطعتين (4475) والـ S1 لسه Shipped (المندوب لسه برّه). لما المندوب
+//    رجع اتضح إنه سلّم قطعة واحدة بس، والتسليم الجزئي شالها بـ**تعديل أوردر**
+//    (`editRemoveLineItems`) وبعدها استرداد منفصل بقيمتها. شوبيفاي اعتبر
+//    الفرق بين المقترح والمبلغ المدخَل «اتسامح فيه» (`refundDiscrepancySet`)
+//    وقفل `canMarkAsPaid` — فأي مبلغ باقي على الأوردر (رسوم استبدال مثلاً)
+//    بقى مستحيل تحصيله من أي أداة، ومبلغ التسجيل المسبق فضل زي ما هو (القديم)
+//    في `PRE_REG_KV` فأداة التحصيل عرضته كامل.
+// ✅ **الحل المجرَّب حيًا (30-11-2026 · ٣ أوردرات تجريبية، اتلغوا بعد التجربة):**
+//    المنتج المحذوف اللي كان جزء من التسجيل المسبق بيتشال **باسترداد على
+//    المنتج نفسه** (`refundLineItems`) بدل تعديل الأوردر — خطوة واحدة بتصفّر
+//    الكمية وتصحّح الفلوس مع بعض. اتأكّد تلات حاجات بالتجربة: ① صفر فرق
+//    استرداد (شوبيفاي بياخد الكمية والسعر من `refundLineItems` نفسها مش من
+//    فرق عام) ② `FulfillmentOrderLineItem.remainingQuantity` بتتصفّر زي ما لو
+//    كان Order Edit هو اللي عملها — فـ`fulfillmentCancel`→`refund`→`fulfillmentCreate`
+//    (نفس ترتيب الأداة بالحرف) اشتغل نضيف من غير أي تعديل في `refulfillRemaining`
+//    ③ المتبقي (لو فيه) بيفضل ظاهر وقابل للتحصيل على شوبيفاي (`canMarkAsPaid`
+//    بيفضل `true`).
+// ⛔ **لو الحذف بتعديل أوردر عادي وبعده استرداد منفصل — المشكلة ترجع.** ده
+//    مش تفصيلة تنفيذ، ده الفرق اللي بيحدد إمكانية تحصيل أي مبلغ باقي.
+// 🔴 **المطابقة بالـ SKU + الكمية بالظبط** (`matchPreRegItems`) — المنتج
+//    بيتصحّح بس لو كميته المحذوفة ≤ الكمية المسجّلة ليه في `PRE_REG_KV` بنفس
+//    الـ SKU. غير كده بيفضل على المسار العادي (تعديل أوردر) **بلا تصحيح** —
+//    تساهل متعمَّد لحالة نادرة (تطابق جزئي) بدل تعقيد تصحيح جزئي على سطر واحد.
+// 🔴 **الترتيب: استرداد التصحيح الأول، وبالتحقق قبل أي حاجة تانية** (Step 5A
+//    ⑩①④) — لو الاسترداد فشل أو التحقق بعده طلّع فرق، العملية كلها بتقف
+//    (`result.status='error'`) **قبل** أي حذف فعلي (مفيش تعديل أوردر ولا
+//    فلفلمنت على المنتجات المتبقية لحد ما نتأكد إن الفلوس صحّت).
+// ⚠️ **PRE_REG_KV مايتلمسش إلا بعد التأكد** — لو الاسترداد نجح على شوبيفاي
+//    بس التحقق بعده فشل، الاستثناء بيتترمى **قبل** تحديث KV: المفتاح بيفضل
+//    بالمبلغ القديم عن قصد (أمان — صف السجل بيسمّي السبب والموظف يراجع
+//    يدويًا، بدل ما نكتب رقم اتأكدناش منه).
+// ⚠️ **تحديث KV نفسه تكميلي** (بعد التحقق الناجح) — فشله `warning` مش
+//    `error` (الفلوس اتصحّحت فعلاً على شوبيفاي، ده بس بكوكينج)، والرسالة
+//    بتقول «صحّحه يدويًا». أداة التحصيل (`cod-payment-center-worker` ≥
+//    3.30.0) عندها شبكة أمان ضد الحالة دي (`checkPartialDeliveryMismatch`).
+const PREREG_PREFIX = 'preReg:';
+
+// null = مفيش تسجيل مسبق · binding غايب = null كمان (الأداة بتكمّل بالمسار
+// العادي، وده بيتسجّل في actions — نفس تساهل `assertEnv` لحقول تانية هنا)
+async function checkPendingPreReg(env, numericId) {
+  if (!env.PRE_REG_KV) return null;
+  const raw = await env.PRE_REG_KV.get(PREREG_PREFIX + numericId);
+  if (!raw) return null;
+  try { return JSON.parse(raw); }
+  catch { throw new Error(`تسجيل مسبق تالف للأوردر ${numericId} — القيمة في PRE_REG_KV مش JSON صالح`); }
+}
+
+// بيحصر المنتجات المحذوفة اللي قيمتها مسجّلة ضمن التسجيل المسبق (بالـ SKU)
+function matchPreRegItems(pending, removedItemsMeta) {
+  const matched = [], uncovered = [];
+  if (!pending || !Array.isArray(pending.lineItems)) return { matched, uncovered: removedItemsMeta, totalAmount: 0 };
+  const bySku = new Map();
+  for (const li of pending.lineItems) {
+    const unit = parseFloat(li?.unitPrice);
+    const qty  = Number(li?.quantity);
+    if (li?.sku && Number.isFinite(unit) && Number.isInteger(qty) && qty > 0) bySku.set(li.sku, { unit, qty });
+  }
+  let totalAmount = 0;
+  for (const item of removedItemsMeta) {
+    const rec = item.sku ? bySku.get(item.sku) : null;
+    if (!rec || item.quantity > rec.qty) { uncovered.push(item); continue; }
+    const amount = Math.round(rec.unit * item.quantity * 100) / 100;
+    matched.push({ ...item, unitPrice: rec.unit, amount });
+    totalAmount = Math.round((totalAmount + amount) * 100) / 100;
+  }
+  return { matched, uncovered, totalAmount };
+}
+
+// استرداد المنتجات المطابقة على معاملة الـ SALE بتاعة التسجيل المسبق نفسها
+async function refundPreRegItems(env, token, orderIdGid, pending, matched, restock, staffNote, costLog) {
+  const txData = await shopifyGQL(env, token, `
+    query TxLookupPreReg($id: ID!) {
+      order(id: $id) { transactions(first: 20) { id kind status gateway amountSet { shopMoney { amount } } } }
+    }`, { id: orderIdGid }, 'order_transactions_prereg', costLog);
+  const txs = txData.data?.order?.transactions || [];
+  const parent = txs.find(t => t.kind === 'SALE' && t.status === 'SUCCESS' && gidToNumeric(t.id) === String(pending.transactionId));
+  if (!parent) throw new Error(`مفيش معاملة SALE ناجحة على شوبيفاي بنفس transactionId (${pending.transactionId}) المسجّل في PRE_REG_KV — التصحيح اتوقف قبل أي كتابة`);
+
+  const totalAmount  = matched.reduce((s, i) => s + i.amount, 0);
+  const restockType  = restock ? 'LEGACY_RESTOCK' : 'NO_RESTOCK';
+  const data = await shopifyGQL(env, token, `
+    mutation RefundPreReg($input: RefundInput!) {
+      refundCreate(input: $input) {
+        refund { id totalRefundedSet { shopMoney { amount } } }
+        userErrors { field message }
+      }
+    }`, {
+    input: {
+      orderId: orderIdGid, currency: 'EGP', allowOverRefunding: false, notify: false,
+      note: `${staffNote}\n\n(تصحيح تسجيل مسبق — Partial-Delivery)`,
+      refundLineItems: matched.map(i => ({ lineItemId: i.id, quantity: i.quantity, restockType })),
+      shipping: { amount: '0.0' },
+      transactions: [{ orderId: orderIdGid, parentId: parent.id, amount: totalAmount.toFixed(2), kind: 'REFUND', gateway: parent.gateway }],
+    },
+  }, 'refundCreate_prereg', costLog);
+  const payload = data.data?.refundCreate;
+  if (payload?.userErrors?.length) throw new Error('refundCreate: ' + payload.userErrors.map(e => e.message).join(' | '));
+  if (!payload?.refund?.id) throw new Error('refundCreate: شوبيفاي ما رجّعتش refund');
+  return { refundId: payload.refund.id, totalAmount };
+}
+
+// تأكيد بعد الاسترداد — صفر تخمين (Step 5A ⑩④): المدفوع الصافي لازم ينزل
+// بنفس المبلغ بالظبط وصفر فرق استرداد، وإلا بيترمي (مفيش تحديث KV بعده)
+async function verifyPreRegRefund(env, token, orderIdGid, beforeNet, totalAmount, costLog) {
+  const data = await shopifyGQL(env, token, `
+    query VerifyPreRegRefund($id: ID!) {
+      order(id: $id) { netPaymentSet { shopMoney { amount } } refundDiscrepancySet { shopMoney { amount } } }
+    }`, { id: orderIdGid }, 'verify_prereg_refund', costLog);
+  const o    = data.data?.order;
+  const net  = parseFloat(o?.netPaymentSet?.shopMoney?.amount ?? 'NaN');
+  const disc = parseFloat(o?.refundDiscrepancySet?.shopMoney?.amount ?? 'NaN');
+  const expectedNet = Math.round((beforeNet - totalAmount) * 100) / 100;
+  if (!Number.isFinite(net) || Math.abs(net - expectedNet) > 0.01)
+    return { ok: false, reason: `المدفوع الصافي بعد الاسترداد (${Number.isFinite(net) ? net.toFixed(2) : net}) ≠ المتوقع (${expectedNet.toFixed(2)})` };
+  if (!Number.isFinite(disc) || Math.abs(disc) > 0.01)
+    return { ok: false, reason: `شوبيفاي سجّل فرق استرداد (${Number.isFinite(disc) ? disc.toFixed(2) : disc}) بدل صفر` };
+  return { ok: true };
+}
+
+// تحديث مفتاح KV — بعد التحقق الناجح بس. `originalAmount` بيتسجّل أول مرة بس
+// (تصحيح تاني على نفس الأوردر ما يدّعيش إن القديم كان هو الأصلي).
+async function updatePreRegKV(env, numericId, pending, matched, employee) {
+  const matchedSkus = new Set(matched.map(i => i.sku));
+  const remainingLineItems = (pending.lineItems || []).filter(li => !matchedSkus.has(li?.sku));
+  const corrected = matched.reduce((s, i) => s + i.amount, 0);
+  const next = {
+    ...pending,
+    amount:   (parseFloat(pending.amount) - corrected).toFixed(2),
+    subtotal: (parseFloat(pending.subtotal) - corrected).toFixed(2),
+    lineItems: remainingLineItems,
+    originalAmount: pending.originalAmount || pending.amount,
+    correctedItems: [...(pending.correctedItems || []), ...matched.map(i => ({ sku: i.sku, quantity: i.quantity, amount: i.amount.toFixed(2) }))],
+    correctedBy: employee || null,
+    correctedAt: new Date().toISOString(),
+  };
+  await env.PRE_REG_KV.put(PREREG_PREFIX + numericId, JSON.stringify(next));
+  return next;
+}
+
+// ══════════════════════════════════════════════════════════════
 // §REMOVE — إلغاء الفلفلمنت → Order Edit → إعادة الفلفلمنت
 // ══════════════════════════════════════════════════════════════
 
@@ -773,7 +918,10 @@ async function editRemoveLineItems(env, token, orderId, lineItemIds, restock, st
 }
 
 // ─── §REMOVE::refulfillRemaining — فلفلمنت جديد على الباقي بعد التعديل ───
-// onlyLineItemIds: Set أو null — S2 بيحصر إعادة الفلفلمنت على قطع الفلفلمنت اللي اتلغى (مش الأصلي المتسلّم).
+// onlyLineItemIds: Set أو null — بيحصر إعادة الفلفلمنت على قطع الفلفلمنت(ات) اللي اتلغت بس (مش أي حاجة OPEN في الأوردر).
+// 🔴 v1.6.0 — كان بيتبعت `null` لـ S1 (إعادة فلفلمنت **كل** حاجة مفتوحة في الأوردر)، وده بالظبط اللي
+//    علّم شحنة استبدال لسه في المخزن (S2=Ready) إنها «اتشحنت» وهي لسه جوّه المكتب (#67763 · Black/43
+//    اتفلفلت غلط مع إعادة فلفلمنت S1). دلوقتي S1 وS2 بياخدوا نفس الحصر (الهاندلر تحت).
 async function refulfillRemaining(env, token, orderId, actions, costLog, onlyLineItemIds = null) {
   const data = await shopifyGQL(env, token, `
     query FO($id: ID!) {
@@ -835,6 +983,12 @@ async function handleDiag(env, request) {
   } catch (e) {
     push(false, 'D1', `FAILED: ${e.message}`, 'binding اسمه DB بالحرف في wrangler.toml');
   }
+
+  // §PREREG (v1.6.0) — binding غياب مايكسرش الأداة، بس التصحيح مايشتغلش
+  const hasPreRegKV = !!env.PRE_REG_KV;
+  push(hasPreRegKV, 'PRE_REG_KV (تصحيح التسجيل المسبق)',
+       hasPreRegKV ? 'الـ binding موجود' : 'غايب — حذف منتج من أوردر مسجّل مسبقًا هيتم بتعديل أوردر عادي بلا تصحيح فلوس (العطل القديم #67763)',
+       'Dashboard → Settings → Bindings → KV Namespace: pre-register-payment-cod-KV (نفس id اللي في cod-payment-center-worker)');
 
   // §LEDGER — الجدول بيتعمل يدوي مرة واحدة من D1 Console (schema/warehouse_return_items.sql
   // في ريبو Package-Transfer-To-Warehouse). من غيره كل حذف ناجح بيرجع warning.
@@ -1041,10 +1195,21 @@ export default {
 
         // ③ idempotent — كل اللي اتطلب اتحذف بالفعل
         if (elig.already) {
+          // 🔴 v1.6.0 — شبكة أمان: لو المنتج ده اتشال قبل كده (على شوبيفاي)
+          //    لكن PRE_REG_KV لسه شايفه ضمن مبلغ التسجيل المسبق — التصحيح
+          //    فشل أو ما اتعملش وقتها. بنحذّر بدل ما نقول «تمام» في صمت.
+          let preRegMismatch = null;
+          try {
+            const pendingNow = await checkPendingPreReg(env, orderId);
+            const sku = (order.lineItems.nodes || []).find(li => li.id === elig.alreadyItem)?.sku;
+            if (pendingNow && sku && (pendingNow.lineItems || []).some(li => li?.sku === sku)) {
+              preRegMismatch = `⚠️ المنتج ده اتشال من الأوردر قبل كده، لكن PRE_REG_KV لسه شايفه ضمن مبلغ التسجيل المسبق (${pendingNow.amount} ج) — صحّح المفتاح يدويًا قبل أي تحصيل.`;
+            }
+          } catch { /* فحص إضافي بس — فشله ما يوقّفش الرد */ }
           await writeLog(env.DB, { tool: TOOL_NAME, type: 'remove_item', employee, orderId, orderName: order.name,
-            notes: 'المنتج(ات) متشالة بالفعل من الأوردر — مفيش حاجة كانت مطلوبة',
-            extra: { result: 'already', stage: 'lookup', lineItemIds } }).catch(() => {});
-          return json({ ok: true, status: 'already', message: 'المنتج(ات) دي متشالة من الأوردر بالفعل' }, 200, request);
+            notes: 'المنتج(ات) متشالة بالفعل من الأوردر — مفيش حاجة كانت مطلوبة' + (preRegMismatch ? ` — ${preRegMismatch}` : ''),
+            extra: { result: preRegMismatch ? 'warning' : 'already', stage: 'lookup', lineItemIds, preRegMismatch: preRegMismatch || undefined } }).catch(() => {});
+          return json({ ok: true, status: 'already', message: 'المنتج(ات) دي متشالة من الأوردر بالفعل', ...(preRegMismatch ? { warning: preRegMismatch } : {}) }, 200, request);
         }
 
         // v1.5.0 — كمية كل سطر + منع حذف آخر منتج في الأوردر
@@ -1062,9 +1227,14 @@ export default {
                         remainingQuantity: li.currentQuantity - (qtyById[li.id] ?? li.currentQuantity),
                         variantId: li.variant?.id || null, barcode: li.variant?.barcode || null }));
 
-        let result = { status: 'error', error: null, warnings: [] };
+        let result    = { status: 'error', error: null, warnings: [] };
+        let preRegFix = null;
         try {
-          // ① إلغاء الفلفلمنت الحالي — إلزامي قبل Order Edit
+          // ─── §PREREG (v1.6.0) — تصحيح طازج قبل أي كتابة (Step 5A ⑩④) ───
+          const freshPending = await checkPendingPreReg(env, orderId);
+          const { matched: preRegMatched, uncovered: preRegUncovered } = matchPreRegItems(freshPending, removedItemsMeta);
+
+          // ① إلغاء الفلفلمنت الحالي — إلزامي قبل أي تعديل/استرداد على منتج مفلفل
           //    S2: بنلغي الفلفلمنت اللي فيه القطع المحذوفة بس — الفلفلمنت الأصلي المتسلّم ما بيتلمسش.
           //    S1: زي ما كان (كل الفلفلمنتات الشغّالة).
           const targetSet = new Set(lineItemIds);
@@ -1075,14 +1245,44 @@ export default {
           await cancelFulfillments(env, token, toCancel, actions, costLog);
           // سطر اتحذف منه جزء بس لسه فيه قطع باقية لازم تتفلفل تاني (v1.5.0)
           const fullyRemoved = new Set(removedItemsMeta.filter(i => i.remainingQuantity === 0).map(i => i.id));
-          const keepLineIds = elig.machine === 's2'
-            ? new Set((toCancel || []).flatMap(f => (f.fulfillmentLineItems?.nodes || []).map(n => n.lineItem?.id))
-                .filter(id => id && !fullyRemoved.has(id)))
-            : null;
+          // 🔴 v1.6.0 — نفس الحصر لـ S1 وS2 مع بعض (كان `null` لـ S1 فكان بيعيد فلفلمنت
+          //    أي حاجة OPEN في الأوردر، مش بس اللي خرج من الفلفلمنت اللي اتلغى — #67763).
+          const keepLineIds = new Set((toCancel || []).flatMap(f => (f.fulfillmentLineItems?.nodes || []).map(n => n.lineItem?.id))
+            .filter(id => id && !fullyRemoved.has(id)));
 
-          // ② Order Edit — تصفير كمية العناصر المطلوب حذفها
-          const staffNote = buildStaffNote(removedItemsMeta, employee, reason, elig.machine);
-          const editedOrderId = await editRemoveLineItems(env, token, gid, lineItemIds, !!restock, staffNote, actions, costLog, qtyById);
+          // ② — المنتجات المسجّلة مسبقًا بتتشال باسترداد على نفسها (مُجرَّب
+          //    حيًا 30-11-2026 — صفر فرق استرداد، والباقي يفضل قابل للتحصيل)؛
+          //    الباقي (لو فيه) بتعديل أوردر عادي زي ما كان دايمًا.
+          let editedOrderId = null;
+          if (preRegMatched.length) {
+            const netData = await shopifyGQL(env, token,
+              `query NetBeforePreRegFix($id: ID!) { order(id: $id) { netPaymentSet { shopMoney { amount } } } }`,
+              { id: gid }, 'net_before_prereg_fix', costLog);
+            const beforeNet = parseFloat(netData.data?.order?.netPaymentSet?.shopMoney?.amount ?? 'NaN');
+            if (!Number.isFinite(beforeNet)) throw new Error('تعذّر قراءة المدفوع الصافي قبل تصحيح التسجيل المسبق — العملية اتوقفت قبل أي كتابة');
+
+            const preRegNote = buildStaffNote(preRegMatched, employee, reason, elig.machine);
+            const refundRes = await refundPreRegItems(env, token, gid, freshPending, preRegMatched, !!restock, preRegNote, costLog);
+            actions.push(`refundCreate(تصحيح تسجيل مسبق)×1 (${preRegMatched.map(i => `${i.sku || i.title} ×${i.quantity}`).join(', ')} = ${refundRes.totalAmount.toFixed(2)} ج)`);
+
+            const verify = await verifyPreRegRefund(env, token, gid, beforeNet, refundRes.totalAmount, costLog);
+            if (!verify.ok) {
+              // ⛔ الاسترداد اتعمل على شوبيفاي فعلاً — مفيش رجوع. PRE_REG_KV
+              //    **مايتلمسش** عن قصد (أمان: يفضل بالمبلغ القديم بدل رقم
+              //    اتأكدناش منه)، والموظف لازم يراجع الأوردر يدويًا.
+              throw new Error(`الاسترداد اتعمل على شوبيفاي (${refundRes.totalAmount.toFixed(2)} ج) بس التحقق بعده فشل (${verify.reason}) — التسجيل المسبق ما اتصحّحش، راجع الأوردر يدويًا على شوبيفاي`);
+            }
+            actions.push('التحقق بعد الاسترداد: صفر فرق استرداد ✓');
+            preRegFix = { matched: preRegMatched.map(i => ({ sku: i.sku, quantity: i.quantity, amount: i.amount })), totalAmount: refundRes.totalAmount, refundId: refundRes.refundId };
+
+            if (preRegUncovered.length) {
+              const staffNoteRest = buildStaffNote(preRegUncovered, employee, reason, elig.machine);
+              editedOrderId = await editRemoveLineItems(env, token, gid, preRegUncovered.map(i => i.id), !!restock, staffNoteRest, actions, costLog, qtyById);
+            }
+          } else {
+            const staffNote = buildStaffNote(removedItemsMeta, employee, reason, elig.machine);
+            editedOrderId = await editRemoveLineItems(env, token, gid, lineItemIds, !!restock, staffNote, actions, costLog, qtyById);
+          }
 
           // ③ إعادة فلفلمنت الباقي — تكميلي، فشله warning مش error (Step 5A ⑩②)
           try {
@@ -1095,6 +1295,18 @@ export default {
           } catch (e2) {
             result.status = 'warning';
             result.warnings.push(`الحذف تم، لكن إعادة فلفلمنت الباقي فشلت (${e2.message}) — راجع الأوردر يدويًا وفلفل الباقي بنفسك`);
+          }
+
+          // ④ تحديث PRE_REG_KV — بعد نجاح كل حاجة فوق بس. فشله warning مش error
+          //    (الفلوس اتصحّحت فعلاً على شوبيفاي، ده بس بكوكينج محتاج مراجعة يدوية).
+          if (preRegFix) {
+            try {
+              await updatePreRegKV(env, orderId, freshPending, preRegMatched, employee);
+              actions.push(`PRE_REG_KV اتصحّح: ${freshPending.amount} ← ${(parseFloat(freshPending.amount) - preRegFix.totalAmount).toFixed(2)}`);
+            } catch (e4) {
+              if (result.status === 'success') result.status = 'warning';
+              result.warnings.push(`الاسترداد اتعمل صح، بس PRE_REG_KV ما اتصحّحش (${e4.message}) — صحّحه يدويًا وإلا أداة التحصيل هتعرض مبلغ غلط`);
+            }
           }
         } catch (e) {
           result.status = 'error';
@@ -1145,6 +1357,7 @@ export default {
               ledger: ledger || undefined,
               flow: elig.machine === 's1_ready' ? 'ready_showroom' : undefined,
               zone: order.zoneMf?.value || undefined, courier: order.courierMf?.value || undefined,
+              preRegFix: preRegFix || undefined,
             },
           });
         } catch { logged = false; }
@@ -1152,7 +1365,7 @@ export default {
         return json({
           ok: result.status !== 'error', status: result.status,
           error: result.error, warnings: result.warnings,
-          actions, removedItems: removedItemsMeta, ledger, logged, queryCost: costLog,
+          actions, removedItems: removedItemsMeta, ledger, preRegFix, logged, queryCost: costLog,
         }, result.status === 'error' ? 500 : 200, request);
       }
 

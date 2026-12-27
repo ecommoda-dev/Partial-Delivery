@@ -12,7 +12,7 @@
 
 **مين بيستخدمها:** موظفو الشحن والتحصيل — من صفحة `partial-delivery.html`
 جوّه هب `Delivery-COD-Operations-Center` (مش من الريبو ده).
-**الإصدار:** `v1.7.0` — `WORKER_VERSION` جوّه `index.js` = `1.7.0`.
+**الإصدار:** `v1.8.0` — `WORKER_VERSION` جوّه `index.js` = `1.8.0`.
 
 ## 🔴 الريبو ده Worker بس من v1.1.0 — مفيش واجهة هنا
 
@@ -179,6 +179,30 @@ Unfulfilled) **قبل** ② Order Edit (`worker-builder` Step 5A ⑩①). يعن
   لكن الأثر الحقيقي على شوبيفاي (fulfillment cancelled) فضل قايم برضه لأنه
   خطوة منفصلة لا رجعة فيها. هل تستاهل الأداة قفل تراجعي (auto re-fulfill) لو
   ② فشلت بعد ما ① نجحت؟ قرار مفتوح لأحمد — مش مطبَّق دلوقتي.
+
+## 🔴 v1.8.0 (Worker) — `@idempotent(key:)` على `refundCreate` (تحضير Admin API 2026-10 · 27-12-2026)
+
+- 🔴 **ليه:** من `2026-04` (يعني `2026-10` والـ fall-forward بعد 16-01-2027) `refundCreate` من غير
+  `@idempotent(key:)` = top-level `BAD_REQUEST` ومفيش استرداد بيتعمل (`shopify-graphql-helper` v3.4.0 §1B-ب).
+  الـ directive مقبول على `2026-01`، فالنسخة دي تتنشر وتتختبر **قبل** تغيير الإصدار (v1.9.0).
+- ✅ **المفتاح** (`preRegRefundKey`): `pd-prereg-refund:{order}:{sha256[0..32]}` من أوردر + معاملة الـ SALE الأم +
+  سطور الاسترداد (السطر × الكمية × `restockType` × اللوكيشن) + المبلغ + حالة `PRE_REG_KV` قبل التصحيح
+  (`amount` + عدد `correctedItems`). بيتحسب مرة واحدة قبل نداء `shopifyGQL` (اللي بيعيد على 429/5xx بنفس المفتاح).
+  ⛔ مفيش timestamp ولا randomUUID. الـ note (الموظف/السبب) برّه المفتاح عن قصد → ضغطتين من موظفين على نفس
+  العملية = MISMATCH مش استردادين. حذف قطعة تانية من نفس الـ SKU بعدين = KV اتغيّر → مفتاح جديد.
+  إعادة المحاولة بـ `NO_RESTOCK` = input مختلف → مفتاح مختلف. الدالة بترمي لو المفتاح فاضي.
+- ✅ **«Order is temporarily unavailable to be modified.»** (طلب تاني على نفس الأوردر) مش فشل نهائي: بنعيد
+  **قراءة** حالة الأوردر (`reconcilePreRegRefund`) بعد 1.5 ث و3 ث. لو الفلوس ظهرت = **الطلب الموازي هو اللي نفّذ**
+  (الميوتيشن بتاعتنا اترفضت بـ «مشغول») → الطلب ده يقف بـ `status: 'already'` + `concurrentDone` ورسالة «اتنفّذ من طلب
+  موازي»: صفر كتابة على `PRE_REG_KV`/الدفتر/orderEdit/الفلفلمنت (ولا rollback)، وصف سجل `remove_item` بـ `result: 'already'`
+  بس (مش نجاح — الطلب التاني هو اللي بيكتب صفه). لو لسه لأ =
+  `error` برسالة «طلب تاني شغّال» + `uncertain` (لا rollback ولا دفتر ولا KV) **ومفيش downgrade لـ `NO_RESTOCK`**.
+  **MISMATCH** («different request payload» — بالنص، `userErrors` مفيهوش `code`) نفس المعاملة.
+- ✅ `prereg-check.mjs` بقى 71 بند (⑪–⑮ جداد: الـ directive · ثبات المفتاح · busy · busyDone/busyLate = «اتنفّذ من طلب موازي» · mismatch) — بيفشل على v1.7.0.
+- ⚠️ ده بيقفل جزء من «لسه مفتوح» بتاع v1.7.0 تحت: retry الـ mutation جوّه `shopifyGQL` بقى بنفس المفتاح = replay مش استرداد مضاعف.
+- 🟢 **مراجعة `FULFILLMENT_NOT_REQUIRED` (2026-10):** شرط `s1_ready` (`displayFulfillmentStatus !== 'UNFULFILLED'`)
+  **ماتغيّرش عن قصد** — FNR بيظهر بس على أوردر ملغي (بيترفض بـ `cancelledAt` قبلها) أو أوردر اتشالت كل بنوده
+  (مفيش حاجة تتحذف أصلاً، والأداة بتمنع حذف آخر منتج)، ومسار `already` بيتفحص **قبل** الشرط ده. الرفض صح في الحالتين.
 
 ## 🔴 v1.7.0 (Worker) — إصلاح فشل الاسترداد التصحيحي + مسار الإصلاح (#69516 · 09-12-2026)
 
@@ -489,5 +513,7 @@ v1.0.1 (إصلاح `calculatedOrder_lookup` — بلاغ #55619:
 آخر تحديث: 25-11-2026 — Worker v1.5.0 (حذف كمية معيّنة + منع حذف آخر منتج). ما اتجرّبش على شوبيفاي حقيقية.
 
 آخر تحديث: 30-11-2026 — Worker v1.6.0 (تصحيح التسجيل المسبق لحظة الحذف — استرداد على المنتج بدل تعديل أوردر، #67763). محتاج `PRE_REG_KV` binding يدوي + تسجيل `ecommoda-constants`/`shopify-graphql-helper` (ملف منفصل مُعَدّ). ما اتجرّبش على أوردر حقيقي عليه تسجيل مسبق.
+
+آخر تحديث: 27-12-2026 — Worker v1.8.0 (`@idempotent(key:)` على `refundCreate` + معالجة «Order is temporarily unavailable» وMISMATCH — تحضير Admin API 2026-10). ما اتجرّبش على شوبيفاي حقيقية.
 
 آخر تحديث: 09-12-2026 — Worker v1.7.0 (إصلاح فشل الاسترداد التصحيحي: `CANCEL` بدل `LEGACY_RESTOCK` · الحكم من حالة الأوردر · rollback · دفتر · مسار إصلاح لـ`already` — #69516). ما اتجرّبش على شوبيفاي حقيقية.

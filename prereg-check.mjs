@@ -1,4 +1,5 @@
 // prereg-check.mjs — Worker v1.7.0 (#69516): تصحيح التسجيل المسبق لحظة الحذف — فشل جزئي · restock · rollback · مسار الإصلاح.
+//                   + v1.8.0 (2026-10): `@idempotent(key:)` على refundCreate · «Order is temporarily unavailable» · MISMATCH · «اتنفّذ من طلب موازي» (⑪–⑮).
 // تشغيل: node prereg-check.mjs   (شوبيفاي وD1 وKV وهمية — صفر شبكة)
 import w from './index.js';
 let ok = 0, bad = 0;
@@ -16,6 +17,8 @@ const kvValue = () => ({ orderId: OID, orderName: '#69516', amount: '8075.00', s
   preRegisteredAt: '2026-12-08T08:28:41.389Z', transactionId: 21158025691458 });
 
 // mode: ok | partial (فلوس خرجت + userErrors — اللي حصل فعلاً) | restockReject | fail | concurrent | discrepancy
+//       | busy (طلب تاني على نفس الأوردر — مفيش فلوس) | busyDone (طلب تاني بنفس العملية نجح) | mismatch
+//       | busyLate (مشغول والطلب التاني بيخلص بعد أول قراءة — بيظهر في إعادة القراءة)
 function world(mode) {
   const W = { mode, net: 8075, disc: 0, refunds: [], calls: [], fCounter: 1, kv: new Map(), ledger: [], logs: [] };
   W.lines = {
@@ -55,7 +58,7 @@ function install(W) {
       lineItems: { nodes: Object.values(W.lines).map(l => ({ id: l.id, unfulfilledQuantity: l.unf })) },
       fulfillmentOrders: { nodes: [{ status: 'OPEN', assignedLocation: { location: { id: 'gid://shopify/Location/1' } }, lineItems: { nodes: Object.values(W.lines).map(l => ({ lineItem: { id: l.id } })) } }] } } });
     if (query.includes('mutation RefundPreReg')) {
-      const inp = variables.input; W.calls.push({ refund: inp.refundLineItems });
+      const inp = variables.input; W.calls.push({ refund: inp.refundLineItems, k: variables.k, idem: query.includes('@idempotent(key: $k)') });
       const types = inp.refundLineItems.map(l => l.restockType);
       const amt = parseFloat(inp.transactions[0].amount);
       const apply = (restocked) => {
@@ -67,12 +70,21 @@ function install(W) {
       if (W.mode === 'partial') { apply(false); return send({ refundCreate: { refund: null, userErrors: [{ field: null, message: 'Restock type is not included in the list' }, { field: null, message: "Location can't be blank" }] } }); }
       if (W.mode === 'restockReject' && types.includes('CANCEL')) return send({ refundCreate: { refund: null, userErrors: [{ field: null, message: "Location can't be blank" }] } });
       if (W.mode === 'fail') return send({ refundCreate: { refund: null, userErrors: [{ field: null, message: 'Something else' }] } });
+      const busyErr = { refundCreate: { refund: null, userErrors: [{ field: ['orderId'], message: 'Order is temporarily unavailable to be modified.' }] } };
+      if (W.mode === 'busy') return send(busyErr);
+      if (W.mode === 'busyDone') { apply(true); return send(busyErr); }
+      if (W.mode === 'busyLate') { W.lateApply = () => apply(true); return send(busyErr); }
+      if (W.mode === 'mismatch') return send({ refundCreate: { refund: null, userErrors: [{ field: null, message: 'Idempotency key has been used with a different request payload.' }] } });
       if (W.mode === 'concurrent') { W.net = 7000; return send({ refundCreate: { refund: { id: 'r' }, userErrors: [] } }); }
       if (W.mode === 'discrepancy') { apply(true); W.disc = 5; return send({ refundCreate: { refund: { id: 'r' }, userErrors: [] } }); }
       apply(!types.includes('NO_RESTOCK'));
       return send({ refundCreate: { refund: { id: 'gid://shopify/Refund/9', totalRefundedSet: M(amt) }, userErrors: [] } });
     }
-    if (query.includes('query ReconcilePreReg')) return send({ order: { netPaymentSet: M(W.net), refundDiscrepancySet: M(W.disc), refunds: W.refunds } });
+    if (query.includes('query ReconcilePreReg')) {
+      W.reconcileReads = (W.reconcileReads || 0) + 1;
+      if (W.lateApply && W.reconcileReads === 2) { W.lateApply(); W.lateApply = null; }   // الطلب الموازي خلص بين أول قراءة والتانية
+      return send({ order: { netPaymentSet: M(W.net), refundDiscrepancySet: M(W.disc), refunds: W.refunds } });
+    }
     if (query.includes('query FO(')) return send({ order: { fulfillmentOrders: { nodes: [{ id: 'fo1', status: 'OPEN', lineItems: { nodes: Object.entries(W.lines).map(([k, l]) => ({ id: 'foli' + k, remainingQuantity: l.rem, lineItem: { id: l.id } })) } }] } } });
     if (query.includes('mutation Fulfill')) {
       const ids = variables.input.lineItemsByFulfillmentOrder[0].fulfillmentOrderLineItems.map(x => x.id);
@@ -177,6 +189,51 @@ const kvNow = W => JSON.parse(W.kv.get(`preReg:${OID}`));
 { const W = world('ok'); const { j } = await run(W, { restock: false });
   eq('⑩ NO_RESTOCK', W.calls.find(c => c.refund).refund[0].restockType, 'NO_RESTOCK');
   eq('⑩ success بلا تحذيرات', [j.status, j.warnings], ['success', []]); }
+
+// ⑪ v1.8.0 — كل refundCreate بـ @idempotent(key: $k) · المفتاح مشتق (مش عشوائي) وثابت لنفس العملية
+{ const W1 = world('ok'); await run(W1); const W2 = world('ok'); await run(W2, { employee: 'Other', reason: 'x' });
+  const c1 = W1.calls.find(c => c.refund), c2 = W2.calls.find(c => c.refund);
+  yes('⑪ @idempotent موجود', c1.idem);
+  yes('⑪ شكل المفتاح', /^pd-prereg-refund:19207131627842:[0-9a-f]{32}$/.test(c1.k || ''));
+  eq('⑪ نفس العملية (موظف/سبب مختلف) = نفس المفتاح', c1.k, c2.k);
+  const W3 = world('restockReject'); await run(W3);
+  const ks = W3.calls.filter(c => c.refund).map(c => c.k);
+  yes('⑪ إعادة NO_RESTOCK = مفتاح مختلف', ks.length === 2 && ks[0] !== ks[1] && ks.every(Boolean)); }
+
+// ⑫ «Order is temporarily unavailable» ومفيش فلوس اتحركت → error · مفيش downgrade · مفيش rollback (uncertain)
+{ const W = world('busy'); const { j } = await run(W);
+  eq('⑫ status', j.status, 'error');
+  eq('⑫ نداء استرداد واحد بس (مفيش downgrade)', W.calls.filter(c => c.refund).length, 1);
+  eq('⑫ ما فيش rollback', W.calls.filter(c => typeof c === 'string' && c.startsWith('fulfill')), []);
+  eq('⑫ KV + دفتر ما اتلمسوش', [kvNow(W).amount, W.ledger.length], ['8075.00', 0]);
+  yes('⑫ الرسالة بتقول طلب تاني شغّال', j.error.includes('طلب تاني')); }
+
+// ⑬ «Order is temporarily unavailable» بس الطلب التاني (نفس العملية) نجح → الطلب ده يقف بـ «اتنفّذ من طلب موازي»:
+//    مش error · صفر كتابة KV/دفتر/orderEdit/فلفلمنت · مفيش صف remove_item ناجح (الطلب التاني هو اللي بيكتب كل ده)
+{ const W = world('busyDone'); const { status, j } = await run(W);
+  eq('⑬ HTTP 200 · already', [status, j.ok, j.status], [200, true, 'already']);
+  yes('⑬ الرسالة «اتنفّذ من طلب موازي»', (j.message || '').includes('اتنفّذ من طلب موازي'));
+  eq('⑬ concurrentDone', j.concurrentDone, true);
+  eq('⑬ الفلوس مرة واحدة', W.net, 5275);
+  eq('⑬ نداء استرداد واحد (مفيش downgrade)', W.calls.filter(c => c.refund).length, 1);
+  eq('⑬ KV ما اتلمسش (الطلب الموازي هو اللي بيصحّحه)', kvNow(W).amount, '8075.00');
+  eq('⑬ مفيش دفتر', W.ledger.length, 0);
+  eq('⑬ مفيش إعادة فلفلمنت ولا rollback', W.calls.filter(c => typeof c === 'string' && c.startsWith('fulfill')), []);
+  eq('⑬ صف سجل واحد already (مش نجاح)', W.logs.map(l => [l.type, l.extra?.result, l.extra?.stage]), [['remove_item', 'already', 'write']]);
+  yes('⑬ مفيش preRegFix/moneyMoved في السجل', !W.logs[0].extra.preRegFix && !W.logs[0].extra.moneyMoved); }
+
+// ⑮ نفس ⑬ بس الطلب الموازي خلص **بعد** أول قراءة (بيظهر في إعادة القراءة بعد 1.5 ث) → نفس الوقفة
+{ const W = world('busyLate'); const { j } = await run(W);
+  eq('⑮ already · concurrentDone', [j.status, j.concurrentDone], ['already', true]);
+  eq('⑮ الفلوس مرة واحدة', W.net, 5275);
+  eq('⑮ KV + دفتر + فلفلمنت ما اتلمسوش', [kvNow(W).amount, W.ledger.length, W.calls.filter(c => typeof c === 'string' && c.startsWith('fulfill')).length], ['8075.00', 0, 0]);
+  eq('⑮ مفيش صف remove_item ناجح', W.logs.filter(l => l.extra?.result !== 'already').length, 0); }
+
+// ⑭ MISMATCH (نفس المفتاح بتفاصيل تانية) ومفيش فلوس → error واضح · مفيش downgrade
+{ const W = world('mismatch'); const { j } = await run(W);
+  eq('⑭ status', j.status, 'error');
+  eq('⑭ نداء استرداد واحد', W.calls.filter(c => c.refund).length, 1);
+  yes('⑭ الرسالة بتقول تفاصيل مختلفة', j.error.includes('تفاصيل مختلفة')); }
 
 console.log(`\n${bad ? '❌' : '✅'} prereg-check: ${ok} عدّى · ${bad} فشل`);
 process.exit(bad ? 1 : 0);

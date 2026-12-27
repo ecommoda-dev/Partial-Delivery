@@ -3,8 +3,10 @@
 // Worker: partial-delivery-worker — EcomModa
 // Tool:   التسليم الجزئي — Partial Delivery
 //
-// skills: worker-builder v3.10.0 · constants v3.1.0 · html-builder v7.2.0 ·
-//         order-lifecycle v1.8.0 · shopify-graphql-helper v2.3.0 — 22-10-2026
+// skills: worker-builder v3.10.0 · constants v6.5.0 · html-builder v7.2.0 ·
+//         order-lifecycle v1.8.0 · shopify-graphql-helper v3.4.0 — 27-12-2026
+//         (v1.9.0: constants/shopify-graphql-helper على بنود ترقية Admin API 2026-10 بس —
+//         باقي بنود المهارتين ماتراجعتش · Shopify Admin API = 2026-10)
 //         (v1.6.0 نفسها محتاجة تحديث على shopify-graphql-helper و
 //         constants — راجع §PREREG تحت ونفس الملف في ecommoda-constants)
 //
@@ -84,7 +86,7 @@
 //    بترمي على JSON غلط). صفر قيمة `type` جديدة · صفر تغيير في الكتابة.
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'partial_delivery';
-const WORKER_VERSION = '1.8.0';
+const WORKER_VERSION = '1.9.0';
 
 // ══════════════════════════════════════════════════════════════
 // §CORS — Option B (قايمة صارمة)
@@ -327,7 +329,7 @@ async function shopifyGQL(env, token, query, variables = {}, opName = 'shopify',
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let resp, text;
     try {
-      resp = await fetch(`https://${env.SHOP_DOMAIN}/admin/api/2026-01/graphql.json`, {
+      resp = await fetch(`https://${env.SHOP_DOMAIN}/admin/api/2026-10/graphql.json`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
         body: JSON.stringify({ query, variables }),

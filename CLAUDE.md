@@ -12,7 +12,7 @@
 
 **مين بيستخدمها:** موظفو الشحن والتحصيل — من صفحة `partial-delivery.html`
 جوّه هب `Delivery-COD-Operations-Center` (مش من الريبو ده).
-**الإصدار:** `v1.8.0` — `WORKER_VERSION` جوّه `index.js` = `1.8.0`.
+**الإصدار:** `v1.9.0` — `WORKER_VERSION` جوّه `index.js` = `1.9.0` · Shopify Admin API `2026-10`.
 
 ## 🔴 الريبو ده Worker بس من v1.1.0 — مفيش واجهة هنا
 
@@ -179,6 +179,16 @@ Unfulfilled) **قبل** ② Order Edit (`worker-builder` Step 5A ⑩①). يعن
   لكن الأثر الحقيقي على شوبيفاي (fulfillment cancelled) فضل قايم برضه لأنه
   خطوة منفصلة لا رجعة فيها. هل تستاهل الأداة قفل تراجعي (auto re-fulfill) لو
   ② فشلت بعد ما ① نجحت؟ قرار مفتوح لأحمد — مش مطبَّق دلوقتي.
+
+## 🟡 v1.9.0 (Worker) — Shopify Admin API `2026-01` → `2026-10` (27-12-2026)
+
+- الرابط الوحيد المثبّت (`shopifyGQL`) بقى `/admin/api/2026-10/graphql.json`. كل مستندات الـ GraphQL (١٥)
+  اتفحصت على schema `2026-10` بالـ probe — صفر خطأ (`refundCreate` اتراجع بالـ schema لأن أداة الفحص
+  بتمنعه بسياسة أمان). الإصلاحات المطلوبة نزلت قبلها في v1.8.0.
+- 🟡 **حقل deprecated متساب مكانه:** `variant { barcode }` في `ORDER_FIELDS` (`index.js` ~400) — لسه شغّال على
+  `2026-10` بس بيرجّع **أول** باركود بس (`shopify-graphql-helper` §1B-د). بيتكتب في دفتر الرجوع للمخزن
+  (`warehouse_return_items.barcode`) — الهجرة لـ `barcodes(first: 20) { nodes { value } }` لازمة قبل أي إصدار يشيله.
+- 🟡 `orderUpdate` مش مستخدم هنا — مفيش أثر لإعادة حساب الضرايب.
 
 ## 🔴 v1.8.0 (Worker) — `@idempotent(key:)` على `refundCreate` (تحضير Admin API 2026-10 · 27-12-2026)
 
@@ -418,10 +428,12 @@ type  : remove_item · remove_failed · login · logout
 |---|---|
 | ecommoda-worker-builder | **v3.10.0** |
 | ecommoda-html-builder | **v7.2.0** |
-| ecommoda-constants | **v3.1.0** |
+| ecommoda-constants | **v6.5.0** (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | ecommoda-order-lifecycle | **v1.8.0** |
-| shopify-graphql-helper | **v2.3.0** |
+| shopify-graphql-helper | **v3.4.0** (§1B-ب/ج/د/هـ ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
 | ecommoda-tool-migration-playbook | §9 (أداة جديدة من الصفر) |
+
+آخر مطابقة: 27-12-2026 · `index.js` v1.9.0 — على بنود ترقية Admin API `2026-10` بس (الريبو مافيهوش HTML).
 
 ## مسائل مفتوحة
 
@@ -514,6 +526,6 @@ v1.0.1 (إصلاح `calculatedOrder_lookup` — بلاغ #55619:
 
 آخر تحديث: 30-11-2026 — Worker v1.6.0 (تصحيح التسجيل المسبق لحظة الحذف — استرداد على المنتج بدل تعديل أوردر، #67763). محتاج `PRE_REG_KV` binding يدوي + تسجيل `ecommoda-constants`/`shopify-graphql-helper` (ملف منفصل مُعَدّ). ما اتجرّبش على أوردر حقيقي عليه تسجيل مسبق.
 
-آخر تحديث: 27-12-2026 — Worker v1.8.0 (`@idempotent(key:)` على `refundCreate` + معالجة «Order is temporarily unavailable» وMISMATCH — تحضير Admin API 2026-10). ما اتجرّبش على شوبيفاي حقيقية.
+آخر تحديث: 27-12-2026 — Worker v1.9.0 (Shopify Admin API `2026-01` → `2026-10`). قبلها في نفس اليوم: Worker v1.8.0 (`@idempotent(key:)` على `refundCreate` + معالجة «Order is temporarily unavailable» وMISMATCH — تحضير Admin API 2026-10). ما اتجرّبش على شوبيفاي حقيقية.
 
 آخر تحديث: 09-12-2026 — Worker v1.7.0 (إصلاح فشل الاسترداد التصحيحي: `CANCEL` بدل `LEGACY_RESTOCK` · الحكم من حالة الأوردر · rollback · دفتر · مسار إصلاح لـ`already` — #69516). ما اتجرّبش على شوبيفاي حقيقية.

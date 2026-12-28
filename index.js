@@ -3,8 +3,10 @@
 // Worker: partial-delivery-worker — EcomModa
 // Tool:   التسليم الجزئي — Partial Delivery
 //
-// skills: worker-builder v3.10.0 · constants v3.1.0 · html-builder v7.2.0 ·
-//         order-lifecycle v1.8.0 · shopify-graphql-helper v2.3.0 — 22-10-2026
+// skills: worker-builder v3.10.0 · constants v6.5.0 · html-builder v7.2.0 ·
+//         order-lifecycle v1.8.0 · shopify-graphql-helper v3.4.0 — 27-12-2026
+//         (v1.9.0: constants/shopify-graphql-helper على بنود ترقية Admin API 2026-10 بس —
+//         باقي بنود المهارتين ماتراجعتش · Shopify Admin API = 2026-10)
 //         (v1.6.0 نفسها محتاجة تحديث على shopify-graphql-helper و
 //         constants — راجع §PREREG تحت ونفس الملف في ecommoda-constants)
 //
@@ -84,7 +86,7 @@
 //    بترمي على JSON غلط). صفر قيمة `type` جديدة · صفر تغيير في الكتابة.
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'partial_delivery';
-const WORKER_VERSION = '1.7.0';
+const WORKER_VERSION = '1.9.0';
 
 // ══════════════════════════════════════════════════════════════
 // §CORS — Option B (قايمة صارمة)
@@ -327,7 +329,7 @@ async function shopifyGQL(env, token, query, variables = {}, opName = 'shopify',
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let resp, text;
     try {
-      resp = await fetch(`https://${env.SHOP_DOMAIN}/admin/api/2026-01/graphql.json`, {
+      resp = await fetch(`https://${env.SHOP_DOMAIN}/admin/api/2026-10/graphql.json`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
         body: JSON.stringify({ query, variables }),
@@ -760,6 +762,39 @@ const PREREG_REFUND_MARK = '(تصحيح تسجيل مسبق — Partial-Delivery
 const money2 = n => Math.round(n * 100) / 100;
 const near = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 0.01;
 
+// ─── §PREREG::refund idempotency (v1.8.0 · 2026-10 · shopify-graphql-helper v3.4.0 §1B-ب) ───
+// 🔴 `refundCreate` من غير `@idempotent(key:)` = top-level BAD_REQUEST من 2026-04 (و2026-10 والـ fall-forward)
+//    — مفيش استرداد بيتعمل. الـ directive مقبول على 2026-01، فالإصلاح ده يتنشر ويتختبر قبل تغيير الإصدار.
+// 🔴 المفتاح مشتق من الحدث المصدر — مش timestamp ولا randomUUID — وبيتحسب **مرة واحدة قبل** نداء shopifyGQL
+//    (اللي بيعيد المحاولة على 429/5xx بنفس الـ body = نفس المفتاح):
+//      أوردر + معاملة الـ SALE الأم + سطور الاسترداد (السطر × الكمية × restockType × اللوكيشن) + المبلغ
+//      + حالة PRE_REG_KV قبل التصحيح (`amount` + عدد `correctedItems`).
+//    · نفس العملية (ضغطة مزدوجة · retry) = نفس المفتاح → refund واحد.
+//    · حذف قطعة تانية من نفس الـ SKU بعدين = KV اتغيّر بعد التصحيح الأول → مفتاح جديد (مش replay غلط).
+//    · إعادة المحاولة بدون restock (`NO_RESTOCK`) = input مختلف → مفتاح مختلف (والأولى اتأكد إنها ما حصلتش).
+//    ⚠️ الـ note (الموظف + السبب) **برّه المفتاح عن قصد**: موظفين بيحذفوا نفس القطعة في نفس اللحظة = نفس المفتاح
+//    بـ payload مختلف → MISMATCH بدل استردادين.
+// ⚠️ `userErrors` بتاع refundCreate **مفيهوش `code`** (إضافته = الاستعلام كله بيترفض) — التعرّف بنص الرسالة:
+//    MISMATCH = «different request payload» · «Order is temporarily unavailable to be modified.» = طلب تاني شغّال
+//    على نفس الأوردر (مش فشل نهائي) → بنقرا حالة الأوردر الفعلية (`reconcilePreRegRefund`) قبل أي حكم.
+const REFUND_KEY_MISMATCH_RE = /different request payload/i;
+const REFUND_ORDER_BUSY_RE   = /temporarily unavailable to be modified/i;
+const PREREG_BUSY_RECHECK_MS = [1500, 3000];   // قراءات حالة الأوردر بعد «الأوردر مشغول» (مش إعادة للميوتيشن)
+
+async function preRegRefundKey(orderIdGid, parentId, refundLineItems, totalAmount, pending) {
+  const sig = JSON.stringify({
+    parent: gidToNumeric(parentId),
+    amount: Number(totalAmount).toFixed(2),
+    lines: refundLineItems
+      .map(l => [gidToNumeric(l.lineItemId), l.quantity, l.restockType, gidToNumeric(l.locationId) || ''].join('×'))
+      .sort(),
+    preReg: { amount: String(pending?.amount ?? ''), corrected: (pending?.correctedItems || []).length },
+  });
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sig));
+  const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  return `pd-prereg-refund:${gidToNumeric(orderIdGid)}:${hex}`;
+}
+
 // استرداد المنتجات المطابقة على معاملة الـ SALE بتاعة التسجيل المسبق نفسها
 // 🔴 v1.7.0 (#69516) — ثلاث تغييرات عن v1.6.0:
 //  ① `LEGACY_RESTOCK` اتشال: شوبيفاي بتقول عنه حرفيًا «Deprecated … not accepted when creating new refunds».
@@ -804,15 +839,20 @@ async function refundPreRegItems(env, token, orderIdGid, pending, matched, mode,
   });
 
   const totalAmount = matched.reduce((s, i) => s + i.amount, 0);
-  const out = { refundId: null, totalAmount, userErrors: null, thrown: null, restockType: refundLineItems.map(l => l.restockType), notes };
+  // v1.8.0 — مفتاح الـ idempotency: مرة واحدة هنا، قبل نداء shopifyGQL (وحلقة الـ retry اللي جوّاه)
+  const idemKey = await preRegRefundKey(orderIdGid, parent.id, refundLineItems, totalAmount, pending);
+  if (!String(idemKey || '').trim()) throw new Error('refundCreate: مفتاح عدم التكرار فاضي — الاسترداد اتوقف من غير أي كتابة');
+  const out = { refundId: null, totalAmount, userErrors: null, thrown: null, restockType: refundLineItems.map(l => l.restockType), notes,
+                idemKey, busy: false, keyMismatch: false };
   try {
     const data = await shopifyGQL(env, token, `
-      mutation RefundPreReg($input: RefundInput!) {
-        refundCreate(input: $input) {
+      mutation RefundPreReg($input: RefundInput!, $k: String!) {
+        refundCreate(input: $input) @idempotent(key: $k) {
           refund { id totalRefundedSet { shopMoney { amount } } }
           userErrors { field message }
         }
       }`, {
+      k: idemKey,   // نفس القيمة في كل محاولة جوّه shopifyGQL
       input: {
         orderId: orderIdGid, currency: 'EGP', allowOverRefunding: false, notify: false,
         note: `${staffNote}\n\n${PREREG_REFUND_MARK}`,
@@ -823,7 +863,11 @@ async function refundPreRegItems(env, token, orderIdGid, pending, matched, mode,
     }, 'refundCreate_prereg', costLog);
     const payload = data.data?.refundCreate;
     out.refundId = payload?.refund?.id || null;
-    if (payload?.userErrors?.length) out.userErrors = payload.userErrors.map(e => e.message);
+    if (payload?.userErrors?.length) {
+      out.userErrors  = payload.userErrors.map(e => e.message);
+      out.busy        = out.userErrors.some(m => REFUND_ORDER_BUSY_RE.test(m));
+      out.keyMismatch = out.userErrors.some(m => REFUND_KEY_MISMATCH_RE.test(m));
+    }
   } catch (e) {
     // خطأ شبكة/GraphQL بعد الإرسال = حالة «مش عارفين» — المنادي بيقرا الأوردر ويحسم
     out.thrown = e.message;
@@ -1385,6 +1429,7 @@ export default {
         // 🔴 v1.7.0 (#69516) — حالة الكتابة بتتتبّع علشان الـ catch يحسم صح بدل ما يقول «فشل» على عملية الفلوس فيها اتحركت:
         let moneyMoved        = false;          // الاسترداد على شوبيفاي اتأكد فعلاً (المدفوع الصافي نزل)
         let uncertain         = false;          // مش عارفين حالة الفلوس (حد تاني اشتغل على الأوردر) — ممنوع rollback أو دفتر
+        let concurrentDone    = null;           // v1.8.0 — «الأوردر مشغول» والاسترداد ظهر = طلب موازي هو اللي نفّذ → الطلب ده يقف من غير أي كتابة
         let cancelledLineIds  = null;           // سطور الفلفلمنت اللي إحنا لغيناه — علشان الـ rollback لو الفشل نضيف
         let restockFailed     = false;
         const removedIdsDone  = new Set();      // اللي اتشال فعلاً — بس دول بيدخلوا دفتر الرجوع للمخزن
@@ -1425,14 +1470,43 @@ export default {
 
             const preRegNote = buildStaffNote(preRegMatched, employee, reason, elig.machine);
             let refundRes = await refundPreRegItems(env, token, gid, freshPending, preRegMatched, restock ? 'restock' : 'none', preRegNote, costLog);
-            let rec = await reconcilePreRegRefund(env, token, gid, beforeNet, refundRes.totalAmount, costLog);
+            // 🔴 v1.8.0 — «الأوردر مشغول» = طلب تاني على نفس الأوردر شغّال (غالبًا نفس العملية من ضغطة مزدوجة) — مش فشل:
+            //    نقرا الحالة الفعلية تاني بعد تأخير (قراءة بس، مش إعادة للميوتيشن) قبل أي حكم. ولو لسه مشغول، أو
+            //    MISMATCH (نفس العملية اتبعتت بتفاصيل تانية)، والفلوس ما اتحرّكتش → وقفة برسالة واضحة، مفيش إعادة ولا downgrade.
+            const settlePreRegRefund = async (res) => {
+              let r = await reconcilePreRegRefund(env, token, gid, beforeNet, res.totalAmount, costLog);
+              if (r.state === 'none' && res.busy) {
+                for (const wait of PREREG_BUSY_RECHECK_MS) {
+                  await sleep(wait);
+                  r = await reconcilePreRegRefund(env, token, gid, beforeNet, res.totalAmount, costLog);
+                  if (r.state !== 'none') break;
+                }
+              }
+              // 🔴 v1.8.0 — «مشغول» يعني الميوتيشن بتاعتنا **ما اتنفّذتش**؛ فلو الاسترداد ظهر (done/discrepancy) يبقى الطلب الموازي
+              //    (غالبًا ضغطة مزدوجة) هو اللي عمله — وهو اللي بيكمّل KV + الدفتر + إعادة الفلفلمنت + صف السجل بتاعه.
+              //    الطلب ده يقف هنا: صفر كتابة على KV/الدفتر/orderEdit/الفلفلمنت (ولا rollback) وصف سجل نجاح ما يتكتبش (كان بيتعدّ مرتين).
+              if (res.busy && (r.state === 'done' || r.state === 'discrepancy')) {
+                uncertain = true;
+                concurrentDone = { refundId: r.marked.at(-1)?.id || null, state: r.state, net: r.net };
+                throw new Error('اتنفّذ من طلب موازي');
+              }
+              if (r.state === 'none' && (res.busy || res.keyMismatch)) {
+                uncertain = true;   // طلب تاني ممكن لسه بيكمّل على نفس الأوردر — ممنوع rollback أو دفتر
+                throw new Error(res.busy
+                  ? 'refundCreate: فيه طلب تاني على نفس الأوردر شغّال دلوقتي («Order is temporarily unavailable to be modified») والاسترداد لسه ما ظهرش — استنى دقيقة وراجع الأوردر على شوبيفاي قبل أي إعادة محاولة'
+                  : `refundCreate: نفس عملية الاسترداد اتبعتت قبل كده بتفاصيل مختلفة (${describeRefundAttempt(res)}) — راجع الأوردر على شوبيفاي قبل أي إعادة محاولة`);
+              }
+              return r;
+            };
+            let rec = await settlePreRegRefund(refundRes);
             let restockDowngraded = false;
             // الفلوس أهم من المخزون: لو الاسترداد مع restock اترفض ولسه ما حصلش حاجة → نعيد بدون restock (والموظف يتنبّه)
+            // (v1.8.0: الإعادة بـ NO_RESTOCK = input مختلف → مفتاح idempotency مختلف تلقائيًا)
             if (rec.state === 'none' && restock && (refundRes.userErrors || refundRes.thrown)) {
               actions.push(`⚠️ الاسترداد مع restock اترفض (${describeRefundAttempt(refundRes)}) — إعادة المحاولة بدون restock`);
               restockDowngraded = true;
               refundRes = await refundPreRegItems(env, token, gid, freshPending, preRegMatched, 'none', preRegNote, costLog);
-              rec = await reconcilePreRegRefund(env, token, gid, beforeNet, refundRes.totalAmount, costLog);
+              rec = await settlePreRegRefund(refundRes);
             }
             if (rec.state === 'none')
               throw new Error(`refundCreate: ${describeRefundAttempt(refundRes)} — الاسترداد ما اتعملش على شوبيفاي (المدفوع الصافي لسه ${rec.net})`);
@@ -1511,6 +1585,15 @@ export default {
               result.error += ' — الفلفلمنت اتلغى ولسه ما اتعادش (مش هنعيده قبل ما تراجع الفلوس)';
             }
           }
+        }
+
+        // 🔴 v1.8.0 — الاسترداد اتنفّذ من طلب موازي (نفس الأوردر · «Order is temporarily unavailable») → وقفة نضيفة:
+        //    مفيش دفتر ولا صف remove_item ناجح (الطلب التاني بيكتبهم) — صف «already» بس للتتبّع.
+        if (concurrentDone) {
+          const msg = `اتنفّذ من طلب موازي: الاسترداد ظهر على شوبيفاي${concurrentDone.refundId ? ` (${concurrentDone.refundId})` : ''} من طلب تاني على نفس الأوردر (غالبًا ضغطة مزدوجة) — الطلب ده ما كتبش حاجة. حدّث الصفحة وراجع السجل قبل أي إعادة`;
+          await writeLog(env.DB, { tool: TOOL_NAME, type: 'remove_item', employee, orderId, orderName: order.name, notes: msg,
+            extra: { result: 'already', stage: 'write', machine: elig.machine, lineItemIds, concurrentDone, actions } }).catch(() => {});
+          return json({ ok: true, status: 'already', message: msg, concurrentDone: true, actions, queryCost: costLog }, 200, request);
         }
 
         // ─── §LEDGER (v1.1.0) — بعد ما الحذف اتأكد فعلاً ───

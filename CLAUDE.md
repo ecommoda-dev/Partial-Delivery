@@ -12,7 +12,7 @@
 
 **مين بيستخدمها:** موظفو الشحن والتحصيل — من صفحة `partial-delivery.html`
 جوّه هب `Delivery-COD-Operations-Center` (مش من الريبو ده).
-**الإصدار:** `v1.9.0` — `WORKER_VERSION` جوّه `index.js` = `1.9.0` · Shopify Admin API `2026-10`.
+**الإصدار:** `v1.10.0` — `WORKER_VERSION` جوّه `index.js` = `1.10.0` · Shopify Admin API `2026-10` (ثابت `SHOPIFY_API_VERSION`).
 
 ## 🔴 الريبو ده Worker بس من v1.1.0 — مفيش واجهة هنا
 
@@ -356,6 +356,15 @@ source = 'partial_delivery' · cycle_key = 'partial' · machine = 'S1' · status
   الراجعة» بيقول ده بالاسم.
 - ⚠️ **التتبّع بيبدأ من يوم النشر** (قرار أحمد) — مفيش backfill لحذوفات قديمة.
 
+## 🟡 v1.10.0 (Worker) — مواءمة `worker-builder` v4.6.1 (28-12-2026)
+
+صفر تغيير في مسار الحذف/الاسترداد/الدفتر (`remove_items` · `lookup_order` · `§PREREG` · `§LEDGER` زي ما هم).
+
+- `get_logs` بياخد `sortBy`/`sortDir` (اختياري) — قايمة بيضاء: `date` · `time` · `employee` · `orderName` · `type` · `machine` · `result` (الاتنين الأخيرين `json_extract` محمي بـ `json_valid`). أي قيمة بره القايمة = الافتراضي. **الافتراضي من غير باراميتر = `timestamp DESC, id DESC`** (نفس ترتيب ما قبل كده + كاسر تعادل). `get_logs_count`/`get_logs_export` ماتغيّروش.
+- `get_logs`: `limit`/`offset` بحارس `Number.isFinite` + clamp (نفس الافتراضي 100/0 والحد 100) — قيمة مش رقم كانت بتوصل D1 كـ `NaN`.
+- `?action=diag`: سطرين `تطبيق شوبيفاي (Custom App)` و`شوبيفاي API version` (المطلوب · الفعلي من هيدر `X-Shopify-API-Version`) من ثابت واحد `SHOPIFY_API_VERSION` بيستخدمه `shopifyGQL` كمان. `آخر throttleStatus`/`آخر actualQueryCost` بقوا سطور معلومة ℹ️ من غير `ok`، والحكم الكلي `ok` = مفيش سطر `ok:false`. نفس شكل المصفوفة.
+- `check-log-values.mjs` → النسخة القانونية `v3.2` (exit 0).
+
 ## 🔴 v1.3.0 (Worker) — فلتر `results` على السجل (طلب أحمد 08-11-2026)
 
 `get_logs` · `get_logs_count` · `get_logs_export` بقوا بياخدوا `results=success,warning,error,rejected,already` (اختياري، مفصولة بفاصلة) من `buildLogFilterSQL`:
@@ -426,14 +435,14 @@ type  : remove_item · remove_failed · login · logout
 
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
-| ecommoda-worker-builder | **v3.10.0** |
+| ecommoda-worker-builder | **v4.6.1** |
 | ecommoda-html-builder | **v7.2.0** |
 | ecommoda-constants | **v6.5.0** (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | ecommoda-order-lifecycle | **v1.8.0** |
 | shopify-graphql-helper | **v3.4.0** (§1B-ب/ج/د/هـ ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
 | ecommoda-tool-migration-playbook | §9 (أداة جديدة من الصفر) |
 
-آخر مطابقة: 27-12-2026 · `index.js` v1.9.0 — على بنود ترقية Admin API `2026-10` بس (الريبو مافيهوش HTML).
+آخر مطابقة: 28-12-2026 · `index.js` v1.10.0 — worker-builder كامل لحد v4.6.1؛ باقي المهارات على بنود ترقية Admin API `2026-10` بس (الريبو مافيهوش HTML).
 
 ## مسائل مفتوحة
 
@@ -527,5 +536,7 @@ v1.0.1 (إصلاح `calculatedOrder_lookup` — بلاغ #55619:
 آخر تحديث: 30-11-2026 — Worker v1.6.0 (تصحيح التسجيل المسبق لحظة الحذف — استرداد على المنتج بدل تعديل أوردر، #67763). محتاج `PRE_REG_KV` binding يدوي + تسجيل `ecommoda-constants`/`shopify-graphql-helper` (ملف منفصل مُعَدّ). ما اتجرّبش على أوردر حقيقي عليه تسجيل مسبق.
 
 آخر تحديث: 27-12-2026 — Worker v1.9.0 (Shopify Admin API `2026-01` → `2026-10`). قبلها في نفس اليوم: Worker v1.8.0 (`@idempotent(key:)` على `refundCreate` + معالجة «Order is temporarily unavailable» وMISMATCH — تحضير Admin API 2026-10). ما اتجرّبش على شوبيفاي حقيقية.
+
+آخر تحديث: 28-12-2026 — Worker v1.10.0 (مواءمة worker-builder v4.6.1: سطرين شوبيفاي في diag + الرصيد/التكلفة سطور معلومة · get_logs بحارس parseInt و`sortBy`/`sortDir` · التشيك v3.2 — صفر تغيير في مسار الحذف/الاسترداد).
 
 آخر تحديث: 09-12-2026 — Worker v1.7.0 (إصلاح فشل الاسترداد التصحيحي: `CANCEL` بدل `LEGACY_RESTOCK` · الحكم من حالة الأوردر · rollback · دفتر · مسار إصلاح لـ`already` — #69516). ما اتجرّبش على شوبيفاي حقيقية.

@@ -436,7 +436,7 @@ type  : remove_item · remove_failed · login · logout
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
 | ecommoda-worker-builder | **v4.6.1** |
-| ecommoda-html-builder | **v7.2.0** |
+| ecommoda-html-builder | **v10.7.0** — الواجهة في ريبو `Delivery-COD-Operations-Center` (28-12-2026 · الهب v2.39.0 · «سجل العمليات» على `EcoTable` v1.0.0 وترتيبه من `LOG_SORT_COLUMNS` هنا) |
 | ecommoda-constants | **v6.5.0** (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | ecommoda-order-lifecycle | **v1.8.0** |
 | shopify-graphql-helper | **v3.4.0** (§1B-ب/ج/د/هـ ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
